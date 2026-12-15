@@ -155,7 +155,7 @@ services:
 
   # Status page and health checks: https://github.com/TwiN/gatus
   itk-status:
-    image: ${IMAGE_REGISTRY}/twinproduction/gatus:v5.37.0
+    image: ${IMAGE_REGISTRY}/twinproduction/gatus:v5.38.0
     restart: unless-stopped
     depends_on:
       - itk-config
@@ -178,7 +178,7 @@ services:
   # Anyone on the site network can subscribe to and publish on the alert
   # topic. To lock it down, add NTFY_AUTH_* users, ACLs and tokens here.
   itk-alerts:
-    image: ${IMAGE_REGISTRY}/binwiederhier/ntfy:v2.29.0
+    image: ${IMAGE_REGISTRY}/binwiederhier/ntfy:v2.38.4
     restart: unless-stopped
     command: serve
     environment:
@@ -200,7 +200,7 @@ services:
 
   # Browser-based LAN speed test: https://openspeedtest.com
   itk-speedtest:
-    image: ${IMAGE_REGISTRY}/openspeedtest/latest:v2.0.6
+    image: ${IMAGE_REGISTRY}/openspeedtest/latest:v2.0.9
     restart: unless-stopped
     ports:
       - "${SPEEDTEST_PORT}:3000"

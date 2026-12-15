@@ -2,6 +2,9 @@
 # Hub side of joining: a dedicated, password-protected bridge listener with an
 # ACL. Joining factories log in with the bridge credentials (not the stack admin
 # login) and may only publish telemetry and receive commands.
+# A fresh proxy address on DDPC (see resolve_proxy.yaml); nothing elsewhere.
+- ansible.builtin.import_playbook: resolve_proxy.yaml
+
 - name: IoT Smart Factory - accept joins
   hosts: all
   gather_facts: false

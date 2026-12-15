@@ -2,6 +2,9 @@
 # Docker CE and the compose plugin from Docker's apt repository. If Docker is
 # already installed it is left as is. A marker file records whether this
 # blueprint installed it, so teardown_docker.yaml only removes what we added.
+# A fresh proxy address on DDPC (see resolve_proxy.yaml); nothing elsewhere.
+- ansible.builtin.import_playbook: resolve_proxy.yaml
+
 - name: IoT Smart Factory - install Docker
   hosts: all
   gather_facts: true

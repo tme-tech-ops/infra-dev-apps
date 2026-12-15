@@ -1,5 +1,8 @@
 ---
 # Uninstall of join_hub: removes the bridge so this factory stops sending to the hub.
+# A fresh proxy address on DDPC (see resolve_proxy.yaml); nothing elsewhere.
+- ansible.builtin.import_playbook: resolve_proxy.yaml
+
 - name: IoT Smart Factory - leave hub
   hosts: all
   gather_facts: false

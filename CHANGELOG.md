@@ -2,7 +2,48 @@
 
 All notable changes to this blueprint are recorded here.
 
-## 4.3.2 - unreleased
+## 4.4.0 - 2026-12-15
+
+For DAP 2.1.1.3 and DDPC 4.4.0.0, where VMs can move between the nodes of a
+cluster. No input was added or removed. See "On a cluster" in the README.
+
+- Fixed (simple_vm, iot_factory on DDPC): after a VM moved to another node,
+  updates, and uninstalls of the layered entry, connected through the old node
+  and failed. The VM's current node is now looked up before every connection. This also fixes
+  iot_factory on a simple_vm deployment whose VM has moved, whatever revision
+  the simple_vm deployment has.
+- Fixed (VM entries): a moved VM kept its old management address for up to an
+  hour, and nothing could connect to it. The VM now renews the address itself
+  (`mgmt-lease-watch`, installed at install and at every update).
+- Fixed (VM entries): with DDPC 4.4, the first change to a VM after its first
+  move removed its management NIC for good. A new VM now gets one update that
+  changes nothing at the end of its install, which prevents this and restarts
+  the VM once. An older VM that moved before it was ever changed is refused
+  the change (`update_guard`), and nothing happens to it.
+- Fixed (VM entries): an update with no change could restart a VM that has NAT
+  rules or extra disks, because the drift check compared port numbers with
+  text and disk sizes in different units.
+- Fixed (VM entries): a smaller disk is now refused before anything else in
+  the update runs.
+- Changed (VM entries): the datastore of an additional disk is now empty by
+  default, which means the OS disk's datastore. The old default,
+  `/DataStore0`, is offline on a cluster, and the install failed.
+- Fixed (iot_factory on DDPC): runs sometimes failed with `Could not resolve
+  hostname hzp-eoproxy-svc-...`, because DAP removes a proxy that sits idle.
+  Every playbook now looks the proxy address up as its first step.
+- Changed (IoT Smart Factory) images: Grafana 11.6.0 -> 12.4.17 (now
+  `grafana/grafana`; `grafana/grafana-oss` is no longer published), InfluxDB
+  2.7.12 -> 2.10.3, Node-RED 4.1.1 -> 4.1.12, Mosquitto 2.0.22 -> 2.0.23,
+  MQTTX Web 1.13.0 -> 1.13.3. Updating a deployment pulls them and keeps its
+  data (`stack_files_version` is 4.4.0).
+- Changed (it_toolkit_compose) images: Gatus 5.37.0 -> 5.38.0, ntfy 2.29.0 ->
+  2.38.4, OpenSpeedTest 2.0.6 -> 2.0.9. Update with "Run automatic reinstall"
+  checked; the status history and alerts are kept.
+- Docs: container storage on a cluster node, what happens to the container
+  entries when their node restarts, and NAT on a cluster.
+- Added: unit tests in `tests/`.
+
+## 4.3.2 - 2026-10-27
 
 - Fixed (IoT Smart Factory, all three blueprints): the Grafana dashboard
   showed "No data" in every panel after a day or two. Its Line variable
@@ -19,7 +60,7 @@ All notable changes to this blueprint are recorded here.
   4.2.0 deployments pick up the fixed dashboard by updating to 4.3.2.
 - Changed (IoT Smart Factory): version label 4.2.0 -> 4.3.2.
 
-## 4.3.1 - unreleased
+## 4.3.1 - 2026-10-26
 
 compose_app review (Day-2 rules from 4.1–4.3; regression on the live
 platform, see the PR).

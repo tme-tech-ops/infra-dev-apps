@@ -2,6 +2,9 @@
 # Joins this factory to a hub factory with a Mosquitto bridge: this line's
 # telemetry flows to the hub (its Grafana, alerts and control room see it), and
 # the hub can send fault and chaos commands back to this line.
+# A fresh proxy address on DDPC (see resolve_proxy.yaml); nothing elsewhere.
+- ansible.builtin.import_playbook: resolve_proxy.yaml
+
 - name: IoT Smart Factory - join hub
   hosts: all
   gather_facts: false

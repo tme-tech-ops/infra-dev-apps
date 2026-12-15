@@ -1,5 +1,8 @@
 ---
 # Uninstall of accept_joins: closes the bridge listener.
+# A fresh proxy address on DDPC (see resolve_proxy.yaml); nothing elsewhere.
+- ansible.builtin.import_playbook: resolve_proxy.yaml
+
 - name: IoT Smart Factory - close joins
   hosts: all
   gather_facts: false

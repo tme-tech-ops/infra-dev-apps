@@ -1,6 +1,9 @@
 ---
 # Uninstall: removes Docker only if install_docker.yaml installed it (marker
 # file). A Docker engine that existed before the blueprint is left running.
+# A fresh proxy address on DDPC (see resolve_proxy.yaml); nothing elsewhere.
+- ansible.builtin.import_playbook: resolve_proxy.yaml
+
 - name: IoT Smart Factory - remove Docker
   hosts: all
   gather_facts: false

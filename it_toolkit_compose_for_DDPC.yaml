@@ -72,7 +72,7 @@ labels:
       - tme-tech-ops
   version:
     values:
-      - "4.3.0"
+      - "4.4.0"
 
 blueprint_labels:
   env:

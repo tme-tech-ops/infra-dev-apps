@@ -2,6 +2,9 @@
 # End-to-end check that the demo really works, through the same paths a
 # presenter uses: MQTT telemetry, the fault injection API, the alert pipeline,
 # InfluxDB and the Grafana dashboard. Leaves no fault active.
+# A fresh proxy address on DDPC (see resolve_proxy.yaml); nothing elsewhere.
+- ansible.builtin.import_playbook: resolve_proxy.yaml
+
 - name: IoT Smart Factory - verify demo
   hosts: all
   gather_facts: false
