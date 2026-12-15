@@ -13,10 +13,16 @@ update is skipped. Any difference, or anything it can't compare: drift, and
 the plugin updates the VM as before. Read-only.
 """
 import json
+import os
 import re
 from datetime import datetime
 
+import requests
+
 from dell import ctx
+
+GATEWAY = os.getenv("EO_URL", "internal-ingress-gateway.istio-system.svc.cluster.local")
+VMS_URL = "http://{0}/compute/api/v2/vms?search=extra.ece_ref_name:{1}"
 
 UNITS = {"KB": 2**10, "MB": 2**20, "GB": 2**30, "TB": 2**40, "PB": 2**50}
 
@@ -26,6 +32,19 @@ def to_bytes(size):
         return size
     match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([KMGTP]B)\s*", str(size or "").upper())
     return int(float(match.group(1)) * UNITS[match.group(2)]) if match else size
+
+
+def rule(r):
+    """A NAT rule with its values as strings (the plugin stores ports as integers)."""
+    return {k: str(v) for k, v in (r or {}).items() if v not in (None, "")}
+
+
+def disk_bytes(d):
+    """Additional disk size in bytes. The plugin stores bytes without a unit;
+    the node properties carry storage + storage_unit."""
+    if "storage_unit" not in d and isinstance(d.get("storage"), int):
+        return d["storage"]
+    return to_bytes(f"{d.get('storage')}{str(d.get('storage_unit') or 'GB').upper()}")
 
 
 def canonical(config):
@@ -42,14 +61,15 @@ def canonical(config):
         "network_settings": sorted(
             json.dumps({"name": n.get("name"), "segment_name": n.get("segment_name"),
                         "model_type": n.get("model_type") or "VIRTIO",
-                        "port_fwd_rules": n.get("port_fwd_rules") or []}, sort_keys=True)
+                        "port_fwd_rules": sorted(json.dumps(rule(r), sort_keys=True)
+                                                 for r in n.get("port_fwd_rules") or [])},
+                       sort_keys=True)
             for n in config.get("network_settings") or []),
         "ports": {k: sorted(json.dumps(p, sort_keys=True) for p in ports.get(k) or [])
                   for k in ("usb", "serial_port", "gpu", "video", "pcie")},
         "boot_order": list(config.get("boot_order") or []),
         "additional_disks": sorted(
-            json.dumps({"name": d.get("name"), "disk": d.get("disk"),
-                        "size": to_bytes(f"{d.get('storage')}{str(d.get('storage_unit') or 'GB').upper()}")},
+            json.dumps({"name": d.get("name"), "disk": d.get("disk"), "size": disk_bytes(d)},
                        sort_keys=True)
             for d in config.get("additional_disks") or []),
         "custom_parameters": config.get("custom_parameters") or {},
@@ -68,6 +88,73 @@ def drift(lines):
     })
 
 
+def shrinks(desired, applied):
+    """Disks the update would make smaller (the Endpoint refuses that)."""
+    found = []
+    if desired["storage"] and applied["storage"] and desired["storage"] < applied["storage"]:
+        found.append("OS disk")
+    old = {d["name"]: d["size"] for d in map(json.loads, applied["additional_disks"])}
+    for d in map(json.loads, desired["additional_disks"]):
+        if old.get(d["name"]) and d["size"] and d["size"] < old[d["name"]]:
+            found.append(f"disk {d['name']}")
+    return found
+
+
+def direct_update_of_managed_vm():
+    """A user's update of a deployment a parent manages (see update_guard.py)."""
+    try:
+        from dell.manager import get_rest_client
+        client = get_rest_client()
+        dep = client.deployments.get(ctx.deployment.id, _include=["id", "labels"])
+        labels = [(l.get("key"), str(l.get("value"))) for l in dep.labels or []]
+        if ("csys-component", "true") not in [(k, v.lower()) for k, v in labels]:
+            return False
+
+        def updating(dep_id):
+            return any(e.get("workflow_id") == "update"
+                       and e.get("status") in ("pending", "queued", "started", "scheduled")
+                       for e in client.executions.list(deployment_id=dep_id,
+                                                        _include=["workflow_id", "status"]))
+        if not updating(ctx.deployment.id):
+            return False
+        return not any(updating(v) for k, v in labels if k == "csys-obj-parent")
+    except Exception as err:  # can't tell: treat as allowed
+        ctx.logger.warning(f"vm: could not check who started the update ({err})")
+        return False
+
+
+def would_lose_mgmt_nic(client, vm_props):
+    """The reason this VM must not be changed, or None.
+
+    On a cluster, a VM whose first change comes after a move to another node
+    loses its management NIC for good, and no blueprint can reach it again. A
+    VM that was changed once before it moved is safe: by keep_mgmt_nic.py at
+    install, or by an earlier update (the edge-plugin then stored
+    update_vm_config). A VM that moved and came back can't be told apart.
+    """
+    applied = vm_props.get("expected_configuration") or {}
+    ref = (vm_props.get("vm_details") or {}).get("name")
+    created_on = applied.get("location")
+    if vm_props.get("update_vm_config") or not ref or not created_on:
+        return None
+    infos = client.node_instances.list(deployment_id=ctx.deployment.id, node_id="vm_info")
+    if any((i.runtime_properties or {}).get("mgmt_nic_kept") for i in infos):
+        return None
+    response = requests.get(VMS_URL.format(GATEWAY, ref), timeout=30)
+    response.raise_for_status()
+    for record in response.json().get("results") or []:
+        extra = record.get("extra") or {}
+        if extra.get("ece_ref_name") != ref or not extra.get("cluster_id"):
+            continue
+        taps = [(t.get("vmInterface") or {}).get("name") for t in extra.get("tap_interfaces") or []]
+        if extra.get("parent_id") not in (None, created_on) and "MGMT-VNIC" in taps:
+            return (f"This VM moved from node {created_on} to {extra['parent_id']} and was never changed "
+                    "before. Changing it now would remove its management NIC for good (a DDPC 4.4 "
+                    "problem), and blueprints could no longer reach it. Nothing was changed. Update again "
+                    "with the VM's current settings, and deploy a new VM if you need other settings.")
+    return None
+
+
 def main():
     expected = ctx.instance.runtime_properties.get("expected_configuration")
     if not expected:
@@ -79,11 +166,36 @@ def main():
         drift([f"could not compare the VM config ({err})"])
         return
     lines = [f"{key}: {applied[key]!r} -> {desired[key]!r}" for key in desired if desired[key] != applied[key]]
+    # Never send the VM an update the Endpoint refuses, or one a parent doesn't
+    # know about: a failed VM update can turn into delete + create of the VM
+    # (automatic reinstall here, or in the parent). The VM is left as it is;
+    # update_guard reports the reason.
+    if lines and direct_update_of_managed_vm():
+        ctx.logger.warning("vm: update not applied - this VM is managed by its parent deployment")
+        ctx.returns(None)
+        return
+    refused = shrinks(desired, applied) if lines else []
+    if refused:
+        ctx.logger.warning("vm: update not applied - disks can only grow: " + ", ".join(refused))
+        ctx.returns(None)
+        return
     if lines:
+        try:
+            from dell.manager import get_rest_client
+            risk = would_lose_mgmt_nic(get_rest_client(), ctx.instance.runtime_properties)
+        except Exception as err:  # can't tell: update the VM as before
+            ctx.logger.warning(f"vm: could not check whether the VM has moved ({err})")
+            risk = None
+        if risk:
+            ctx.logger.warning(f"vm: update not applied - {risk}")
+            ctx.returns(None)
+            return
         drift(lines)
     else:
         ctx.logger.info("vm: no drift (the VM config is unchanged)")
         ctx.returns(None)
 
 
-main()
+# update_guard.py loads this file for canonical().
+if __name__ == "__main__":
+    main()

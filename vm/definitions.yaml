@@ -1,4 +1,57 @@
+dsl_definitions:
+
+  # Reads the VM's IP and sets up the service that renews the VM's management
+  # address after a move to another cluster node. Runs at install (start) and
+  # after a deployment update (update). The proxy target is the node the VM
+  # runs on now, looked up by vm_info's create and preupdate (get_proxy.py).
+  get_vm_info: &get_vm_info
+    implementation: fabric.fabric_plugin.tasks.run_script
+    inputs:
+      script_path: vm/scripts/get_vm_info.sh
+      fabric_env:
+        host_string: { get_attribute: [vm, vm_details, name] }
+        user: { get_input: vm_user_name }
+        key:
+          get_secret:
+            concat:
+              - get_attribute: [ssh_keys, secret_key_name]
+              - "_private"
+        port: 22
+      proxy_settings:
+        auto_resolve: false
+        enable_socks5: false
+        target_id: { get_attribute: [SELF, _proxy_target_id] }
+        target_ip: { get_attribute: [vm, vm_details, name] }
+
+  # The node the VM runs on now. On a cluster the VM can move, so this runs
+  # before every connection to it; the stored node is the fallback.
+  get_proxy: &get_proxy
+    implementation: vm/scripts/get_proxy.py
+    executor: central_deployment_agent
+    inputs:
+      service_tag: { get_environment_capability: ece_service_tag }
+      vm_ref: { get_attribute: [vm, vm_details, name] }
+
+  update_guard: &update_guard
+    implementation: vm/scripts/update_guard.py
+    executor: central_deployment_agent
+    inputs:
+      storage: { get_input: os_disk_size }
+      additional_disks: { get_input: additional_disks }
+
 node_templates:
+
+  # Makes a refused update (a disk shrink, or a change that would cost a moved
+  # VM its management NIC) fail with the reason, while the VM stays as it is
+  # (see vm/scripts/update_guard.py). No relationships, so adding it to a
+  # running deployment changes no other node.
+  update_guard:
+    type: dell.nodes.Root
+    interfaces:
+      dell.interfaces.lifecycle:
+        create: *update_guard
+        check_drift: *update_guard
+        update: *update_guard
   ssh_keys:
     type: dell.nodes.keys.RSAKey
     properties:
@@ -206,12 +259,17 @@ node_templates:
         cloudinit: { get_attribute: [cloudinit, cloud_config] }
         iso_files: { get_input: iso_files }
         boot_order: { get_input: boot_order }
-        additional_disks: { get_input: additional_disks }
+        # A disk without a datastore path goes to the OS disk's datastore.
+        additional_disks:
+          jmespath:
+            - concat: ["([0] && [0][].merge(@, {disk: disk || '", { get_input: disk }, "'})) || `[]`"]
+            - - { get_input: additional_disks }
     interfaces:
       dell.interfaces.lifecycle:
         # Replaces the edge-plugin's check_drift, which always reports drift:
         # an update that doesn't change the VM no longer sends it a no-op
-        # update (which the Endpoint sometimes never completes).
+        # update (which restarts it, or never completes). It also leaves the
+        # VM alone when update_guard refuses the update.
         check_drift:
           implementation: vm/scripts/vm_check_drift.py
           executor: central_deployment_agent
@@ -231,52 +289,25 @@ node_templates:
        - type: dell.relationships.depends_on
          target: prepare_config
 
-  # Resolves the Endpoint proxy settings and reads the VM IP into runtime
-  # properties. Nothing to undo on uninstall (no delete/stop).
+  # Looks up the node the VM runs on, reads the VM IP into runtime properties
+  # and keeps the VM reachable after a move. Nothing to undo on uninstall: the
+  # service it sets up goes with the VM.
   vm_info:
     type: dell.nodes.Root
     interfaces:
       dell.interfaces.lifecycle:
-        create:
-          implementation: vm/scripts/get_target_id.py
+        create: *get_proxy
+        start: *get_vm_info
+        # Restarts the VM once, at install, if it can move (see the script).
+        poststart:
+          implementation: vm/scripts/keep_mgmt_nic.py
           executor: central_deployment_agent
-        start:
-          implementation: fabric.fabric_plugin.tasks.run_script
           inputs:
-            script_path: vm/scripts/get_vm_info.sh
-            fabric_env:
-              host_string:
-                get_attribute: [vm, vm_details, name]
-              user:
-                get_input: vm_user_name
-              key:
-                get_secret:
-                  concat:
-                    - get_attribute: [ ssh_keys, secret_key_name ]
-                    - "_private"
-              port: 22
-            proxy_settings:
-              get_attribute: [ SELF, connection_proxy_settings ]
-        preupdate:
-          implementation: vm/scripts/get_target_id.py
-          executor: central_deployment_agent
-        update:
-          implementation: fabric.fabric_plugin.tasks.run_script
-          inputs:
-            script_path: vm/scripts/get_vm_info.sh
-            fabric_env:
-              host_string:
-                get_attribute: [vm, vm_details, name]
-              user:
-                get_input: vm_user_name
-              key:
-                get_secret:
-                  concat:
-                    - get_attribute: [ ssh_keys, secret_key_name ]
-                    - "_private"
-              port: 22
-            proxy_settings:
-                get_attribute: [ SELF, connection_proxy_settings ]
+            vm_id: { get_attribute: [vm, vm_details, id] }
+            deployment_id: { get_attribute: [vm, deployment_id] }
+            cloud_init_finished: { get_attribute: [SELF, cloud_init_finished] }
+        preupdate: *get_proxy
+        update: *get_vm_info
     relationships:
        - type: dell.relationships.depends_on
          target: vm

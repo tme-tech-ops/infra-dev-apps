@@ -33,6 +33,11 @@ dsl_definitions:
           factory_host:
             ansible_host: { get_attribute: [SELF, proxy_host] }
             ansible_port: { get_attribute: [SELF, proxy_port] }
+            # For playbooks/resolve_proxy.yaml: the node the VM runs on (looked
+            # up by proxy_endpoint.py) and the VM, to look the address up again.
+            proxy_lookup:
+              target_id: { get_attribute: [SELF, proxy_target_id] }
+              vm_name: { get_attribute: [vm, vm_details, name] }
             ansible_user: { get_input: vm_user_name }
             ansible_ssh_private_key_file:
               get_secret:
@@ -74,7 +79,7 @@ dsl_definitions:
     # Version of the files the stack is built from (playbooks/files and
     # playbooks/templates). Bump it whenever they change: the new value is
     # drift, so updating a deployment to the new revision re-runs deploy_stack.
-    stack_files_version: "4.3.2"
+    stack_files_version: "4.4.0"
 
   # Variables shared by the stack playbooks (deploy, verify).
   stack_run_data: &stack_run_data

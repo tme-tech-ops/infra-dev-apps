@@ -1,6 +1,9 @@
 ---
 # Uninstall: stops the stack, removes its containers, volumes, networks and
 # images, then deletes /opt/iot-factory. Safe to re-run.
+# A fresh proxy address on DDPC (see resolve_proxy.yaml); nothing elsewhere.
+- ansible.builtin.import_playbook: resolve_proxy.yaml
+
 - name: IoT Smart Factory - remove stack
   hosts: all
   gather_facts: false

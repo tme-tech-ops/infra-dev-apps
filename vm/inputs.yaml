@@ -155,8 +155,11 @@ inputs:
     allow_update: true
     display_label: Additional Disks
     description: |
-      Extra empty disks for the VM. Each needs a name, a size, a unit and the
-      datastore path (for example /DataStore0). The guest sees them as raw
+      Extra empty disks for the VM. Each needs a name, a size and a unit. Leave
+      the datastore path empty to use the OS disk's datastore, or give another
+      one (on a cluster, /Shared_DataStore or a node's own store such as
+      /DataStore1; a disk on a node's own store keeps the VM on that node).
+      The guest sees them as raw
       disks (vdb, vdc, ...): partition, format and mount them yourself.
       A deployment update can add a disk, grow one or remove one. Removing a
       disk deletes it and its data.
@@ -883,9 +886,11 @@ data_types:
         description: Size unit ("MB", "GB", "TB")
       disk:
         type: string
-        default: /DataStore0
-        required: true
-        description: Datastore path on the Endpoint (see Endpoint Datastore Path)
+        default: ''
+        required: false
+        description: >
+          Datastore path on the Endpoint. Leave it empty to use the same
+          datastore as the VM's OS disk (Endpoint Datastore Path).
 
   port_forward_rules:
     properties:

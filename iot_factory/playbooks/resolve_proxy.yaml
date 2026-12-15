@@ -1,0 +1,43 @@
+---
+# DDPC entries only (the inventory host has proxy_lookup): looks the Endpoint
+# proxy address of the VM up again, right before the run connects to it. DAP
+# removes a proxy that sits idle, so the address stored before the run (by
+# scripts/proxy_endpoint.py) can be gone by the time the run, or the plugin's
+# retry of it, connects ("Could not resolve hostname hzp-eoproxy-svc-...").
+# If the lookup fails, the stored address is kept.
+- name: IoT Smart Factory - proxy address
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Look up the proxy address of the VM
+      when: "'factory_host' in hostvars and hostvars['factory_host'].proxy_lookup is defined"
+      block:
+        - name: Ask the inventory service
+          ansible.builtin.uri:
+            url: >-
+              {{ lookup('env', 'INVENTORY_URL') | default('http://hzp-inventory-svc:80', true) }}/api/i1/endpoints/{{
+              hostvars['factory_host'].proxy_lookup.target_id }}/connection?type=direct&interfaceType=OOB&ip={{
+              hostvars['factory_host'].proxy_lookup.vm_name | urlencode }}&port=22
+            return_content: true
+            timeout: 60
+          register: proxy_address
+          retries: 3
+          delay: 5
+          until: proxy_address.status == 200
+          failed_when: false
+
+        - name: Use the new address
+          when: new_host | length > 0 and new_port | int > 0
+          ansible.builtin.add_host:
+            name: factory_host
+            ansible_host: "{{ new_host }}"
+            ansible_port: "{{ new_port | int }}"
+
+        - name: Keep the stored address
+          when: new_host | length == 0 or new_port | int == 0
+          ansible.builtin.debug:
+            msg: "Could not look the proxy address up again (HTTP {{ proxy_address.status | default('none') }}); using the stored one"
+      vars:
+        new_host: "{{ (proxy_address.json | default({})).host | default('', true) }}"
+        new_port: "{{ (proxy_address.json | default({})).port | default(0, true) }}"

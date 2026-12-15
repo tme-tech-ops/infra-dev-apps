@@ -14,6 +14,7 @@ Example blueprints for the **Dell Automation Platform (DAP)**, mainly targeting 
    - [Prerequisites](#prerequisites)
    - [Creating secrets](#creating-secrets)
 3. [simple_vm](#3-simple_vm)
+   - [On a cluster](#on-a-cluster)
    - [Updating a simple_vm deployment](#updating-a-simple_vm-deployment)
 4. [iot_factory](#4-iot_factory)
    - [Updating an iot_factory deployment](#updating-an-iot_factory-deployment)
@@ -86,7 +87,7 @@ infra-dev-apps/
 ├── simple_vm_example_for_DDPC.yaml        → vm/
 ├── iot_factory_remote_host_example.yaml   → iot_factory/
 ├── iot_factory_vm_for_DDPC.yaml           → vm/ + iot_factory/ddpc_vm/ (uses iot_factory/ playbooks and inputs)
-├── iot_factory_layered_for_DDPC.yaml      → iot_factory/ddpc_layered/ (uses iot_factory/ playbooks and inputs, vm/scripts/get_target_id.py)
+├── iot_factory_layered_for_DDPC.yaml      → iot_factory/ddpc_layered/ (uses iot_factory/ playbooks and inputs, vm/scripts/get_proxy.py)
 ├── it_toolkit_compose_for_DDPC.yaml       → site_it_toolkit/
 ├── compose_app_example_for_DDPC.yaml      → compose_app/
 ├── vm/                    simple_vm component
@@ -115,7 +116,7 @@ infra-dev-apps/
 |---|---|
 | All DDPC entry points | A DAP Orchestrator managing an onboarded DDPC Endpoint |
 | simple_vm | A bridged or NAT virtual network segment on the Endpoint, and an Ubuntu cloud image the orchestrator can download (public `cloud-images.ubuntu.com` or a private artifact server). Use **Ubuntu 24.04** if you will layer iot_factory onto it. |
-| it_toolkit_compose, compose_app | The Endpoint can pull the container images, from the internet (`mirror.gcr.io`, `docker.io`, …) or a local registry |
+| it_toolkit_compose, compose_app | On a cluster node, container storage on a local datastore (see [Known issues](#8-known-issues-and-limitations)). The Endpoint can pull the container images, from the internet (`mirror.gcr.io`, `docker.io`, …) or a local registry |
 | iot_factory (remote host) | An **Ubuntu 24.04** host (2 GB+ RAM, 10 GB+ free disk) reachable by SSH from the orchestrator, a user that is root or has `ALL=(ALL) NOPASSWD:ALL` sudo, the matching public key in `~/.ssh/authorized_keys`, and internet access from the host to `download.docker.com`, the Ubuntu apt mirrors and Docker Hub. Ports 1880, 1883, 1885, 3000, 8080, 8086 and 9001 (or the ones you choose) must be free. A joining factory must reach the hub's bridge port. |
 | iot_factory (DDPC VM) | A bridged or NAT segment that gives the VM internet access and is reachable from your browser (a bridged segment with DHCP is simplest), and an OS Image Secret for an **Ubuntu 24.04** cloud image. The same free ports and internet access as above. |
 | iot_factory (layered) | A running **simple_vm** deployment built from an **Ubuntu 24.04** cloud image, on a network segment that gives the VM internet access and is reachable from your browser (a bridged segment with DHCP is simplest). The same free ports and internet access as above. |
@@ -298,7 +299,7 @@ Each `additional_disks` entry is an empty disk created on the Endpoint:
 | `name` | Unique within the VM, e.g. `data1` |
 | `storage` | Size, a whole number |
 | `storage_unit` | `GB` (default), `MB` or `TB` |
-| `disk` | Datastore path, e.g. `/DataStore0` (default) |
+| `disk` | Datastore path, e.g. `/DataStore1`. Leave it empty (the default) to use the OS disk's datastore. |
 
 The guest sees them as raw disks (`vdb`, `vdc`, …) in the order listed. Nothing partitions, formats or mounts them: do that in the guest (or in a layered blueprint), and mount by UUID rather than device name.
 
@@ -311,13 +312,16 @@ Defined in `vm/definitions.yaml`, in execution order:
 3. **`prepare_config`** (script operations on the deployment agent):
    - `create` → `prepare_serial_ports.py` converts the selected serial ports to the VM port format.
    - `start` → `prepare_passwd.py` reads `vm_password` and stores a bcrypt hash.
-4. **`cloudinit`** (`dell.nodes.CloudInit.CloudConfig`): `precreate` renders `vm/templates/netplan_config.yaml` from the network inputs (`prepare_netplan_config.py`), twice: once by kernel NIC name and once pinned to MAC addresses, plus the first-boot script `vm/templates/pin_nic_names.sh`. `create` builds the cloud-config: hostname, the netplan files, the pinning script (see [Stable NIC names](#stable-nic-names)), a DHCP fallback for NICs added later, an SSH keep-alive, the sudo user with the hashed password and the generated public key, plus any extra `cloudinit` input. It depends on `ssh_keys` and `prepare_config`.
-5. **`vm`** (edge `NativeEdgeVM`): creates the VM on the Endpoint from `get_environment_capability: ece_service_tag`. It uses the uploaded image, CPU/memory/disk, additional disks, hardware options, passthrough devices and the cloud-config. The NIC list (`network_settings`) is built from the network inputs in the node's own properties, so a deployment update sends the new segments and NAT rules. The VM is named after the deployment. It depends on `cloudinit`, `binary_image` and `prepare_config`.
+4. **`update_guard`** (script): does nothing at install. On an update it refuses, before anything changes, a smaller disk or a change that would cut the VM off (see [On a cluster](#on-a-cluster)).
+5. **`cloudinit`** (`dell.nodes.CloudInit.CloudConfig`): `precreate` renders `vm/templates/netplan_config.yaml` from the network inputs (`prepare_netplan_config.py`), twice: once by kernel NIC name and once pinned to MAC addresses, plus the first-boot script `vm/templates/pin_nic_names.sh`. `create` builds the cloud-config: hostname, the netplan files, the pinning script (see [Stable NIC names](#stable-nic-names)), a DHCP fallback for NICs added later, an SSH keep-alive, the sudo user with the hashed password and the generated public key, plus any extra `cloudinit` input. It depends on `ssh_keys` and `prepare_config`.
+6. **`vm`** (edge `NativeEdgeVM`): creates the VM on the Endpoint from `get_environment_capability: ece_service_tag`. It uses the uploaded image, CPU/memory/disk, additional disks, hardware options, passthrough devices and the cloud-config. The NIC list (`network_settings`) is built from the network inputs in the node's own properties, so a deployment update sends the new segments and NAT rules. The VM is named after the deployment. It depends on `cloudinit`, `binary_image` and `prepare_config`.
    - On a deployment update `check_drift` → `vm_check_drift.py` compares the desired VM config with the one last applied; only on a difference do the edge-plugin's `update_config` / `update_apply` change the VM, and `update_postapply` → `vm_postupdate.py` reads the VM record back and fails the update if the vCPUs, memory, disks or NIC segments don't match what was sent.
-6. **`vm_info`**:
-   - `create` → `get_target_id.py` resolves the Endpoint and stores the eo-proxy `connection_proxy_settings`.
+7. **`vm_info`**:
+   - `create` → `get_proxy.py` looks up the node the VM runs on now and stores its proxy target.
    - `start` → Fabric runs `get_vm_info.sh` in the VM over that proxy (using the generated key). It waits for an IPv4 address on the first NIC (`data0`, or `enp1s0` on VMs created before 4.1.0) and publishes it as `vm_public_ip`.
-   - `preupdate` / `update` repeat these steps, so a deployment update refreshes the IP.
+     It also installs the `mgmt-lease-watch` service, which renews the VM's management address after a move to another node.
+   - `poststart` → `keep_mgmt_nic.py` sends the VM one update that changes nothing, so that it keeps its management NIC when it is changed after a move. **This restarts the new VM once** (less than a minute).
+   - `preupdate` / `update` repeat the `create` and `start` steps, so a deployment update finds a VM that has moved and refreshes its IP.
 
 **Uninstall** deletes the VM and the uploaded image. The generated key secrets are kept so that other deployments can reuse them.
 
@@ -332,6 +336,18 @@ Cloud-init writes a netplan that matches NICs by kernel name (`enp1s0`, `enp2s0`
 
 A NIC added later keeps a kernel name (`enp2s0`, …), which can't collide with the role names, and gets a DHCP address from `/etc/systemd/network/99-added-nics.network` (no default route).
 
+### On a cluster
+
+On a DDPC cluster (DDPC 4.4), a VM on the shared datastore can move to another node, by hand or through a High Availability group. This applies to simple_vm, iot_factory on a new DDPC VM, and iot_factory on a simple_vm deployment.
+
+- **Datastore:** choose `/Shared_DataStore` for a VM that should be able to move. A VM on `/DataStore1` stays on its node. `/DataStore0` is offline on a cluster node.
+- **Network:** a VM on the shared datastore needs a **bridged** segment. DDPC refuses NAT for it at install (`cluster VM only supports bridged segment, NAT is not supported`). NAT and port-forward rules work for a VM on `/DataStore1`, and that VM doesn't move.
+- **After a move,** updates and uninstalls find the VM on its new node. You can run them right away.
+- **A planned restart of a node** (from DAP) restarts its VMs. In our test a VM on the shared datastore came back on another node within 2 minutes, and a VM on `/DataStore1` on the same node after about 5 minutes.
+- **High Availability** isn't set by the blueprint. Add the VM to an HA group in the DAP UI if it should restart on another node when its node fails.
+- **VMs created before 4.4.0:** update them to 4.4.0. The VM doesn't restart. If the VM moves before that update, wait up to an hour first, until its management address has renewed.
+- **An older VM that moved before it was ever changed can't be resized.** DDPC 4.4 would remove its management NIC for good, and blueprints could no longer reach it. The update is refused with `This VM moved from node … and was never changed before`, and nothing changes. Updates with the VM's current settings still work. To resize, deploy a new VM. VMs created with 4.4.0 don't have this limit.
+
 ### Updating a simple_vm deployment
 
 Use **Update Deployment** and change only the inputs marked ✓ in the tables above. Every change below was tested on Ubuntu 24.04.
@@ -340,7 +356,7 @@ Use **Update Deployment** and change only the inputs marked ✓ in the tables ab
 |---|---|---|
 | vCPUs, memory (up or down) | Applied | Yes |
 | OS disk size (grow) | Applied; the root filesystem grows at boot | Yes |
-| OS disk size (shrink) | **Refused** by the platform; the update fails and the VM is unchanged | No |
+| OS disk size (shrink) | **Refused** before anything changes; the update fails | No |
 | NIC 1 or NIC 2 segment | Applied; same MAC, new DHCP address on the new segment. `vm_ip` is refreshed. | Yes |
 | Add NIC 2 | Applied; the new NIC gets DHCP (see the note below) | Yes |
 | Remove NIC 2 | Applied | Yes |
@@ -400,11 +416,11 @@ The collection's showcase demo. Ansible connects to **any SSH-reachable Ubuntu 2
 
 | Service | Image | Port | Role |
 |---|---|---|---|
-| Mosquitto | `eclipse-mosquitto:2.0.22` | 1883, 9001 (websockets) | MQTT broker. Both published listeners need the stack login. An anonymous listener (1884) is reachable only on the compose network. |
-| Node-RED | `nodered/node-red:4.1.1` | 1880 | Line simulator, fault engine, rules engine, InfluxDB writer and the **control room** (`/control`). Core nodes only. |
-| InfluxDB 2 | `influxdb:2.7.12` | 8086 | Telemetry, alerts and pipeline stats (org `iot-factory`, bucket `telemetry`, 7-day retention), plus a **Database Health** dashboard |
-| Grafana | `grafana/grafana-oss:11.6.0` | 3000 | **IoT Smart Factory** home dashboard |
-| MQTTX Web | `emqx/mqttx-web:v1.13.0` | 8080 | Browser MQTT client for publishing commands and watching topics |
+| Mosquitto | `eclipse-mosquitto:2.0.23` | 1883, 9001 (websockets) | MQTT broker. Both published listeners need the stack login. An anonymous listener (1884) is reachable only on the compose network. |
+| Node-RED | `nodered/node-red:4.1.12` | 1880 | Line simulator, fault engine, rules engine, InfluxDB writer and the **control room** (`/control`). Core nodes only. |
+| InfluxDB 2 | `influxdb:2.10.3` | 8086 | Telemetry, alerts and pipeline stats (org `iot-factory`, bucket `telemetry`, 7-day retention), plus a **Database Health** dashboard |
+| Grafana | `grafana/grafana:12.4.17` | 3000 | **IoT Smart Factory** home dashboard |
+| MQTTX Web | `emqx/mqttx-web:v1.13.3` | 8080 | Browser MQTT client for publishing commands and watching topics |
 
 ![Factory control room](docs/images/iot_factory_control_room.png)
 
@@ -605,7 +621,7 @@ The same demo in one deployment: it creates the **simple_vm** VM (cloud-init, ge
 
 - **Inputs:** the simple_vm inputs (artifact, VM, device passthrough, network) plus the iot_factory inputs, minus the four remote-host inputs. **`os_image_secret` must point to an Ubuntu 24.04 cloud image**, or preflight stops the deployment. The VM defaults (2 vCPUs, 4 GB RAM, 50 GB disk) are enough. Use 4 vCPUs and 8 GB for a hub with several joined factories.
 - **Network:** the services are published on the VM's first NIC, and the capabilities use that IP (`vm_ip`). Choose a **bridged** segment with DHCP or a static IP on a network your browser can reach. On a NAT segment the capabilities show the VM's private address: add port-forward rules for the service ports and use the Endpoint's host IP instead. The VM needs internet access (Docker apt repo, Docker Hub).
-- **Nodes:** `ssh_keys` → `binary_image` → `prepare_config` → `cloudinit` → `vm` → `vm_info` (proxy target and VM IP), then `preflight` → `install_docker` → `deploy_stack` → `verify_demo` (→ `accept_joins` / `join_hub`), defined in `iot_factory/ddpc_vm/definitions.yaml`. Each node resolves the VM's eo-proxy address right before its run (`iot_factory/scripts/proxy_endpoint.py`, in `precreate`, `preupdate` and on the layered entry `prestop`): a proxy address is only valid for the run that resolved it. `ANSIBLE_SSH_RETRIES` is set to 10, because a new proxy address takes a minute or two to resolve in cluster DNS.
+- **Nodes:** `ssh_keys` → `binary_image` → `prepare_config` → `cloudinit` → `vm` → `vm_info` (proxy target and VM IP), then `preflight` → `install_docker` → `deploy_stack` → `verify_demo` (→ `accept_joins` / `join_hub`), defined in `iot_factory/ddpc_vm/definitions.yaml`. Each node looks up the node the VM runs on now and the VM's eo-proxy address right before its run (`iot_factory/scripts/proxy_endpoint.py`, in `precreate`, `preupdate` and on the layered entry `prestop`). Every playbook then looks the address up again as its first step (`iot_factory/playbooks/resolve_proxy.yaml`), because DAP removes a proxy that sits idle. `ANSIBLE_SSH_RETRIES` is set to 10, because a new proxy address takes a minute or two to resolve in cluster DNS.
 - **Updates:** the VM inputs can be changed as for [simple_vm](#updating-a-simple_vm-deployment) (the VM reboots, and the stack comes back on its own), and the iot_factory inputs as in [Updating an iot_factory deployment](#updating-an-iot_factory-deployment). An update that changes only iot_factory settings doesn't touch the VM.
 - **Uninstall** deletes the VM (and the uploaded image), which removes Docker, the stack and any bridge, so this entry has no teardown playbooks.
 - **Capabilities:** the iot_factory capabilities with `<remote_host>` replaced by the VM IP, plus the simple_vm capabilities (`service_tag`, `vm_name`, `vm_ip`, `vm_user_name`, `vm_ssh_private_key`, …).
@@ -620,11 +636,11 @@ The same demo, layered onto the VM of an existing simple_vm deployment. It reads
 - **Parent VM:** the simple_vm deployment must be built from an **Ubuntu 24.04** cloud image, or preflight stops the deployment before changing anything. The simple_vm defaults (2 vCPUs, 4 GB RAM, 50 GB disk) are enough. Use 4 vCPUs and 8 GB for a hub with several joined factories.
 - **Inputs:** the iot_factory inputs above, minus the four remote-host inputs.
 - **Network:** the services are published on the VM's first NIC, and the capabilities use the parent's `vm_ip`. Choose a **bridged** segment with DHCP or a static IP on a network your browser can reach. On a NAT segment the capabilities show the VM's private address: add port-forward rules for the service ports to the simple_vm deployment and use the Endpoint's host IP instead. The VM needs internet access (Docker apt repo, Docker Hub).
-- **Nodes:** `vm_info` (`get_target_id.py` resolves the eo-proxy target from the parent's service tag), then the same chain as the remote-host entry: `preflight` → `install_docker` → `deploy_stack` → `verify_demo` (→ `accept_joins` / `join_hub`), defined in `iot_factory/ddpc_layered/definitions.yaml`. Each node resolves the VM's eo-proxy address right before its run (`iot_factory/scripts/proxy_endpoint.py`, in `precreate`, `preupdate` and on the layered entry `prestop`): a proxy address is only valid for the run that resolved it. `ANSIBLE_SSH_RETRIES` is set to 10, because a new proxy address takes a minute or two to resolve in cluster DNS.
+- **Nodes:** `vm_info` (`get_proxy.py` finds the node the parent's VM runs on now), then the same chain as the remote-host entry: `preflight` → `install_docker` → `deploy_stack` → `verify_demo` (→ `accept_joins` / `join_hub`), defined in `iot_factory/ddpc_layered/definitions.yaml`. Each node looks up the node the VM runs on now and the VM's eo-proxy address right before its run (`iot_factory/scripts/proxy_endpoint.py`, in `precreate`, `preupdate` and on the layered entry `prestop`). Every playbook then looks the address up again as its first step (`iot_factory/playbooks/resolve_proxy.yaml`), because DAP removes a proxy that sits idle. `ANSIBLE_SSH_RETRIES` is set to 10, because a new proxy address takes a minute or two to resolve in cluster DNS.
 - **Uninstall** runs the same teardown playbooks as the remote-host entry (bridge, stack, volumes, images, and Docker if this blueprint installed it) and leaves the VM. Uninstall and delete this deployment before uninstalling its simple_vm parent.
 - **Capabilities:** the iot_factory capabilities above, with `<remote_host>` replaced by the parent's VM IP.
 - **Joining:** all three entries expose the same join capabilities, so any factory can join a hub deployed from another entry, as long as the joiner can reach the hub's bridge port.
-- **Upload size:** as above, upload this entry with only its own files (`iot_factory_layered_for_DDPC.yaml`, `vm/scripts/get_target_id.py`, `iot_factory/`, `CHANGELOG.md`) to keep the per-node playbook download short.
+- **Upload size:** as above, upload this entry with only its own files (`iot_factory_layered_for_DDPC.yaml`, `vm/scripts/get_proxy.py`, `iot_factory/`, `CHANGELOG.md`) to keep the per-node playbook download short.
 
 ---
 
@@ -638,9 +654,9 @@ Runs the **Site IT Toolkit** as containers **directly on the DDPC Endpoint** (no
 
 | Service | Image | What it is for | Port |
 |---|---|---|---|
-| `itk-status` | [Gatus](https://github.com/TwiN/gatus) `v5.37.0` | Status page and health checks: the internet uplink, its TLS certificate (alert below 14 days), the site DNS resolver, one key service you name (TCP or HTTP), and the toolkit itself. Header buttons open the other tools. | 8080 |
-| `itk-alerts` | [ntfy](https://ntfy.sh) `v2.29.0` | Push notifications. Gatus posts an alert after 3 failed checks in a row and again on recovery. Subscribe to the topic in a browser, the ntfy phone app or with `curl`. | 8081 |
-| `itk-speedtest` | [OpenSpeedTest](https://openspeedtest.com) `v2.0.6` | Browser-based LAN speed test, for "the network is slow" tickets | 3000 |
+| `itk-status` | [Gatus](https://github.com/TwiN/gatus) `v5.38.0` | Status page and health checks: the internet uplink, its TLS certificate (alert below 14 days), the site DNS resolver, one key service you name (TCP or HTTP), and the toolkit itself. Header buttons open the other tools. | 8080 |
+| `itk-alerts` | [ntfy](https://ntfy.sh) `v2.38.4` | Push notifications. Gatus posts an alert after 3 failed checks in a row and again on recovery. Subscribe to the topic in a browser, the ntfy phone app or with `curl`. | 8081 |
+| `itk-speedtest` | [OpenSpeedTest](https://openspeedtest.com) `v2.0.9` | Browser-based LAN speed test, for "the network is slow" tickets | 3000 |
 | `itk-toolbox` | [IT-Tools](https://github.com/CorentinTh/it-tools) | Offline browser toolbox: subnet calculator, certificate / JWT / base64 decoders, hashes, cron and more | 8082 |
 | `itk-config` | busybox `1.37.0` | Renders the Gatus configuration into a shared volume and keeps it current (see below) | – |
 
@@ -708,7 +724,7 @@ Ports must be between 1024 and 65535 and free on the Endpoint.
 | `registry_credentials_secret` | Registry Credentials Secret | secret_key | – | Only with `registry_login_enabled`; schema `basic_auth_credentials` |
 | `registry_tls_verify` | Registry TLS Verify | boolean | `true` | Only with `registry_login_enabled`. Turn it off only for registries with self-signed certificates. |
 
-The registry login is affected by a [platform bug on EdgeOS 4.3](#8-known-issues-and-limitations): it reports success but images are still pulled anonymously.
+On DDPC 4.4 the images are pulled with these credentials. On EdgeOS 4.3 a [platform bug](#8-known-issues-and-limitations) makes the Endpoint pull anonymously. On both, the login reports success even with a wrong password; on 4.4 the install then fails at the image pull with `unauthorized`.
 
 ### Customizing the stack
 
@@ -736,13 +752,15 @@ Change the Site, Health Checks, Published Ports or Container Images inputs with 
 - Leave **Skip drift check** unchecked: the drift check decides whether anything needs to change.
 - The `update` task of `nativeedge_compose` is *expected* to log a failure (`EXPECTED: the DDPC Compute Service has no in-place compose update…`); that is what triggers the recreate.
 
-How it works (`site_it_toolkit/scripts/toolkit_ops.py`): `check_drift` substitutes the desired settings into the compose file and compares the result with the compose the plugin last sent, and checks that the stack's containers are still running. No difference: nothing happens (about 30 s). A difference: the stack is deleted and created again with the new settings, which takes about 2 minutes. The status page is briefly down.
+How it works (`site_it_toolkit/scripts/toolkit_ops.py`): `check_drift` substitutes the desired settings into the compose file and compares the result with the compose the plugin last sent, and checks that the stack's containers are still running. No difference: nothing happens (about 30 s). A difference: the stack is deleted and created again with the new settings, which takes a few minutes.
+
+**The stack is down while its images download.** DDPC usually deletes a stack's images along with the stack, so a recreate can download them again, even when the image tags didn't change. In our tests a recreate took from 2 to 25 minutes, depending on the connection.
 
 **What survives a recreate:** the named volumes `gatus_data` (status history) and `ntfy_cache` (alert cache), so history and recent alerts are kept. `gatus_config` is rewritten from the new settings within 30 s.
 
 A new blueprint revision that changes `compose/site_it_toolkit.yaml` (for example a newer image tag) is applied the same way: update the deployment to the new revision with **Run automatic reinstall** checked.
 
-Tested (2026-10-26): no change (no recreate), site name, status port, a revision with a changed compose file, and the first update after upgrading from 4.2 (no drift, no recreate).
+Tested (2026-12-15, DDPC 4.4): no change (no recreate), site name, check interval and status port, and the update from 4.3.0 to 4.4.0.
 
 ### Capabilities
 
@@ -845,6 +863,8 @@ volumes:
   pgdata: {}
 ```
 
+**A new named volume starts empty.** In our test it didn't get the image's own files, as it would with plain Docker. Nginx with a new volume over its HTML folder answered 403, and 200 without the volume. Mount volumes on data folders, not over files the image ships.
+
 Anything written to the container filesystem is lost on recreate. That includes paths an image declares as `VOLUME` if no named volume is mounted there. Named volumes are not removed on uninstall, so a later deployment with the same name reattaches the old data. If an image change breaks the on-disk format (for example a database major-version bump), roll the tag back with a `force: true` update; the data is still on the volume.
 
 ### Capabilities
@@ -881,7 +901,10 @@ Always run the **Uninstall** workflow and wait for it to finish before deleting 
 
 ## 8. Known issues and limitations
 
-- **Private-registry pulls on EdgeOS 4.3 (edge-plugin 3.3.33.0):** `RegistryLogin` reports success, but the Endpoint pulls images anonymously, so images from private registry projects fail with `unauthorized`. Public pulls work. The login wiring in it_toolkit_compose and compose_app will work unchanged once the platform is fixed.
+- **Container storage on a cluster node (it_toolkit_compose, compose_app):** the install fails with `Container Deployment failed while updating runtime configuration - /DataStore0 is not online`. A node keeps its container data on `/DataStore0` by default, which is offline on a cluster node, and a blueprint can't choose another datastore. In the DAP UI, change the container storage of **every node you deploy containers on** to a local datastore such as `/DataStore1`. Containers can't use the shared datastore.
+- **After that failure, the deployment name stays taken on that node** (`deployment "<name>" already exists on endpoint …`), although nothing is listed. Use another name. In our test, the name was free again after the node restarted.
+- **Containers stay on their node (it_toolkit_compose, compose_app).** They don't move when the node fails. When the node restarts, they start again on their own, with their named volumes. In our test that was about 7 minutes after the restart, and they were listed as stopped until then. No update is needed.
+- **Private-registry pulls on EdgeOS 4.3 (edge-plugin 3.3.33.0):** `RegistryLogin` reports success, but the Endpoint pulls images anonymously, so images from private registry projects fail with `unauthorized`. Public pulls work. DDPC 4.4 fixes this.
 - **SSH host keys are not verified** by iot_factory (`StrictHostKeyChecking=no`), on either entry. To harden this, pin the host key in a `known_hosts` file and pass it with `ansible_ssh_common_args`.
 - **iot_factory is tested only on Ubuntu 24.04 LTS** and refuses other systems at preflight. It needs internet access (Docker apt repo, Docker Hub); there is no air-gapped mode yet. Changing `stack_admin_credentials` after the first install updates Node-RED, Grafana's login file and MQTT, but not the InfluxDB or Grafana admin passwords already stored in their databases.
 - **Day-2:** every entry point supports deployment updates; see [Updating a simple_vm deployment](#updating-a-simple_vm-deployment), [Updating an iot_factory deployment](#updating-an-iot_factory-deployment), [Updating an it_toolkit_compose deployment](#updating-an-it_toolkit_compose-deployment) and compose_app's [Day-2 updates](#day-2-updates). The compose entries need **Run automatic reinstall** checked; the VM entries need it unchecked.

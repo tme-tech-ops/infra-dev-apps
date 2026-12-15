@@ -2,6 +2,9 @@
 # Renders the stack under /opt/iot-factory and starts it with docker compose.
 # Re-runs are idempotent: the InfluxDB token is generated once, and passwords
 # are only re-hashed when the stack admin credentials change.
+# A fresh proxy address on DDPC (see resolve_proxy.yaml); nothing elsewhere.
+- ansible.builtin.import_playbook: resolve_proxy.yaml
+
 - name: IoT Smart Factory - deploy stack
   hosts: all
   gather_facts: false
@@ -12,11 +15,11 @@
     influx_org: iot-factory
     influx_bucket: telemetry
     images:
-      mosquitto: eclipse-mosquitto:2.0.22
-      nodered: nodered/node-red:4.1.1
-      influxdb: influxdb:2.7.12
-      grafana: grafana/grafana-oss:11.6.0
-      mqttx: emqx/mqttx-web:v1.13.0
+      mosquitto: eclipse-mosquitto:2.0.23
+      nodered: nodered/node-red:4.1.12
+      influxdb: influxdb:2.10.3
+      grafana: grafana/grafana:12.4.17
+      mqttx: emqx/mqttx-web:v1.13.3
 
   tasks:
     - name: Deploy the stack
